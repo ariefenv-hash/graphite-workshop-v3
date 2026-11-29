@@ -13,6 +13,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   ImagePlus, Palette, RotateCcw, Type, Volume2, Smartphone,
   RefreshCw, Sun, Moon, Sparkles, SlidersHorizontal,
+  HardDrive, Download, Upload, FileJson, ClipboardCopy,
 } from 'lucide-react';
 import { ThemeId } from '../../aosp/md3Tokens';
 import { useMd3Theme } from '../../aosp/ThemeContext';
@@ -27,11 +28,20 @@ import { Md3Dialog } from '../md3/Md3Dialog';
 import { Md3Switch } from '../md3/Md3Switch';
 import { Md3Slider } from '../md3/Md3Slider';
 import { Md3Button, Md3SegmentedButton } from '../md3/Md3Button';
+import {
+  MAX_IMPORT_BYTES, applyImportedSave, buildSaveBundle,
+  buildSaveFileName, copyText, downloadSaveText, parseSaveText,
+  readFileAsText, serializeSaveBundle,
+} from '../../game/saveTransfer';
+import type { ParsedImport } from '../../game/saveTransfer';
+import type { WorkshopState } from '../../game/types';
 
 interface Props {
   open: boolean;
   onClose: () => void;
   onApplyTheme: (id: ThemeId) => void;
+  /** 内存中最新的游戏状态：导出直接用它，不受 4 秒自动保存窗口影响。 */
+  gameState: WorkshopState;
 }
 
 const THEME_OPTIONS: { value: ThemeId; label: string }[] = [
@@ -61,7 +71,7 @@ async function seedBlobFromHex(hex: string): Promise<Blob> {
   });
 }
 
-export const SettingsDialog: React.FC<Props> = ({ open, onClose, onApplyTheme }) => {
+export const SettingsDialog: React.FC<Props> = ({ open, onClose, onApplyTheme, gameState }) => {
   const {
     scheme, themeId, darkMode, darkFollowsSystem, setDarkMode, resetDarkModeOverride,
     reducedMotion, setReducedMotion, noFlashVisuals, setNoFlashVisuals,
@@ -70,22 +80,29 @@ export const SettingsDialog: React.FC<Props> = ({ open, onClose, onApplyTheme })
 
   const [s, setS] = useState<GwSettings>(() => loadSettings());
   const [hint, setHint] = useState('');
+  const [hintTone, setHintTone] = useState<'info' | 'error'>('info');
   const [busy, setBusy] = useState(false);
+  const [pendingImport, setPendingImport] = useState<ParsedImport | null>(null);
+  const [textPanelOpen, setTextPanelOpen] = useState(false);
+  const [transferText, setTransferText] = useState('');
   const wallpaperInput = useRef<HTMLInputElement>(null);
   const fontInput = useRef<HTMLInputElement>(null);
   const screenshotInput = useRef<HTMLInputElement>(null);
+  const importInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const cur = loadSettings();
     setS(cur);
+    setPendingImport(null);
     applySettings(cur, scheme.surface);
     // 资源恢复由 App 启动时统一跑一次（initPersonalization），此处只同步 CSS/音频。
   }, [open, scheme.surface]);
 
-  const flash = (note: string) => {
+  const flash = (note: string, tone: 'info' | 'error' = 'info') => {
     setHint(note);
-    window.setTimeout(() => setHint(''), 2800);
+    setHintTone(tone);
+    window.setTimeout(() => setHint(''), tone === 'error' ? 4200 : 2800);
   };
 
   const update = (patch: Partial<GwSettings>, note?: string) => {
@@ -162,6 +179,73 @@ export const SettingsDialog: React.FC<Props> = ({ open, onClose, onApplyTheme })
     flash('个性化数据已清空，字体回落内置思源宋体');
   };
 
+  /** 导出：内存最新进度 + 设置 + 壁纸/字体 → 单个 JSON 文件。 */
+  const onExportSave = async () => {
+    setBusy(true);
+    try {
+      const bundle = await buildSaveBundle(gameState);
+      const text = serializeSaveBundle(bundle);
+      const fileName = buildSaveFileName();
+      downloadSaveText(text, fileName);
+      setTransferText(text);
+      flash(`已导出 ${fileName}；若未自动下载，点「文本通道」复制后自行保存为 .json`);
+    } catch (err) {
+      flash(`导出失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const acceptImport = (text: string) => {
+    try {
+      const parsed = parseSaveText(text);
+      setPendingImport(parsed);
+      flash('存档已通过校验，请在下方确认覆盖');
+    } catch (err) {
+      setPendingImport(null);
+      flash(`导入失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+    }
+  };
+
+  const onImportFile = async (f: File | undefined) => {
+    if (!f) return;
+    if (f.size > MAX_IMPORT_BYTES) {
+      flash('文件超过 32MB，疑似不是存档文件', 'error');
+      return;
+    }
+    setBusy(true);
+    try {
+      acceptImport(await readFileAsText(f));
+    } catch (err) {
+      flash(`读取文件失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmImport = async () => {
+    if (!pendingImport) return;
+    setBusy(true);
+    try {
+      await applyImportedSave(pendingImport);
+      setPendingImport(null);
+      flash('导入成功，正在重新载入以应用全部数据…');
+      window.setTimeout(() => window.location.reload(), 1200);
+    } catch (err) {
+      flash(`导入未完成：${err instanceof Error ? err.message : String(err)}；请重新载入页面核对`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onCopyTransferText = async () => {
+    if (!transferText.trim()) { flash('当前没有可复制的存档文本，请先导出或粘贴', 'error'); return; }
+    const ok = await copyText(transferText);
+    flash(ok ? '存档文本已复制，可粘贴保存为 .json' : '复制受限，请长按文本框手动全选复制', ok ? 'info' : 'error');
+  };
+
+  const onImportFromText = () => acceptImport(transferText);
+
   const section = (title: string, icon: React.ReactNode) => (
     <div className="flex items-center gap-2 mt-6 mb-3">
       <span style={{ color: scheme.primary }}>{icon}</span>
@@ -191,8 +275,11 @@ export const SettingsDialog: React.FC<Props> = ({ open, onClose, onApplyTheme })
       }
     >
       {hint && (
-        <div className="mb-3 px-3 py-2 rounded-xl text-[12px] font-medium"
-             style={{ backgroundColor: scheme.primaryContainer, color: scheme.onPrimaryContainer }}>
+        <div className="mb-3 px-3 py-2 rounded-xl text-[12px] font-medium leading-relaxed"
+             style={{
+               backgroundColor: hintTone === 'error' ? scheme.errorContainer : scheme.primaryContainer,
+               color: hintTone === 'error' ? scheme.onErrorContainer : scheme.onPrimaryContainer,
+             }}>
           {hint}
         </div>
       )}
@@ -353,6 +440,96 @@ export const SettingsDialog: React.FC<Props> = ({ open, onClose, onApplyTheme })
            style={{ color: scheme.onSurfaceVariant }}>
         {darkMode ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
         当前：{darkMode ? '深色' : '浅色'} · 涟漪与所有开关/滑块均为 AOSP 移植组件
+      </div>
+
+      {/* ------------------------------------------------------ 存档迁移 */}
+      {section('存档迁移 · 导入 / 导出', <HardDrive className="w-4 h-4" />)}
+      <div className="rounded-2xl px-3.5 py-3 mb-3"
+           style={{ backgroundColor: scheme.surfaceContainerLow, border: `1px solid ${scheme.outlineVariant}` }}>
+        <div className="text-[12px] leading-relaxed" style={{ color: scheme.onSurfaceVariant }}>
+          导出为单个 <b style={{ color: scheme.onSurface }}>.json</b> 文件，包含游戏进度（银元 / 库存 /
+          研发 / 成就，保留 FNV-1a 校验）、个性化设置、壁纸与自定义字体。导入会覆盖本机进度与设置，
+          确认后自动重新载入；进度里的时间戳原样保留，离线收益按存档内时间结算（封顶 8 小时）。
+        </div>
+        <div className="flex flex-wrap gap-2 mt-3">
+          <Md3Button size="sm" variant="tonal" disabled={busy} onClick={() => void onExportSave()}>
+            <Download className="w-3.5 h-3.5" /> 导出存档
+          </Md3Button>
+          <Md3Button size="sm" variant="outlined" disabled={busy}
+                     onClick={() => importInput.current?.click()}>
+            <Upload className="w-3.5 h-3.5" /> 导入存档
+          </Md3Button>
+          <Md3Button size="sm" variant="text" onClick={() => setTextPanelOpen((v) => !v)}>
+            <FileJson className="w-3.5 h-3.5" /> {textPanelOpen ? '收起文本通道' : '文本通道'}
+          </Md3Button>
+          <input ref={importInput} type="file" accept=".json,application/json,text/plain"
+                 className="hidden" aria-hidden="true"
+                 aria-label="选择要导入的存档 JSON 文件"
+                 onChange={(e) => { void onImportFile(e.target.files?.[0]); e.target.value = ''; }} />
+        </div>
+
+        {pendingImport && (() => {
+          const sum = pendingImport.summary;
+          const when = (() => {
+            if (!sum.exportedAt) return '未记录';
+            const d = new Date(sum.exportedAt);
+            return Number.isNaN(d.getTime()) ? sum.exportedAt : d.toLocaleString();
+          })();
+          return (
+            <div className="mt-3 px-3 py-2.5 rounded-xl"
+                 style={{ backgroundColor: scheme.tertiaryContainer, color: scheme.onTertiaryContainer }}>
+              <div className="text-[12.5px] font-semibold">确认覆盖本机存档？</div>
+              <div className="text-[11px] leading-relaxed mt-1.5">
+                {sum.kind} · 导出时间 {when}<br />
+                {sum.hasGame
+                  ? `银元 ${sum.credits ?? '—'} · 累计制造 ${sum.totalPencilsCrafted ?? '—'} 支`
+                  : '不含游戏进度（仅恢复设置 / 资源）'}
+                <br />
+                含设置 {sum.hasSettings ? '是' : '否'} · 壁纸 {sum.hasWallpaper ? '是' : '否'}
+                {' · '}字体 {sum.hasFont ? '是' : '否'}；不含资源的部分保持本机原样。
+              </div>
+              <div className="flex flex-wrap gap-2 mt-2.5">
+                <Md3Button size="sm" variant="filled" disabled={busy} onClick={() => void confirmImport()}>
+                  确认覆盖并重新载入
+                </Md3Button>
+                <Md3Button size="sm" variant="text" disabled={busy}
+                           onClick={() => setPendingImport(null)}>
+                  取消
+                </Md3Button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {textPanelOpen && (
+          <div className="mt-3">
+            <div className="text-[11px] mb-1.5 leading-relaxed" style={{ color: scheme.onSurfaceVariant }}>
+              下载被安装包 / 浏览器拦截时，用这里复制文本自行保存为 .json；
+              也可直接把存档文本粘贴进来再导入（支持完整包、裸信封、纯进度 JSON）。
+            </div>
+            <textarea
+              value={transferText}
+              onChange={(e) => setTransferText(e.target.value)}
+              spellCheck={false}
+              aria-label="存档 JSON 文本"
+              placeholder="导出后这里会显示存档文本；或把 .json 全文粘贴到此处"
+              className="w-full h-32 rounded-xl p-2.5 text-[11px] font-mono-tabular border resize-y outline-none"
+              style={{
+                backgroundColor: scheme.surface,
+                color: scheme.onSurface,
+                borderColor: scheme.outline,
+              }}
+            />
+            <div className="flex flex-wrap gap-2 mt-2">
+              <Md3Button size="sm" variant="text" onClick={() => void onCopyTransferText()}>
+                <ClipboardCopy className="w-3.5 h-3.5" /> 复制文本
+              </Md3Button>
+              <Md3Button size="sm" variant="outlined" disabled={busy} onClick={onImportFromText}>
+                <Upload className="w-3.5 h-3.5" /> 从文本导入
+              </Md3Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ---------------------------------------------------------- 数据与关于 */}

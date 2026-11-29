@@ -301,6 +301,7 @@ const WorkshopShell: React.FC = () => {
           open={settingsOpen}
           onClose={() => setSettingsOpen(false)}
           onApplyTheme={(id) => { store.setThemeSelection(id); setThemeId(id); }}
+          gameState={state}
         />
 
       <Md3Snackbar messages={store.snackbars} />

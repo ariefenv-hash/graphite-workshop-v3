@@ -10,7 +10,26 @@ import {
 } from './constants';
 import { OfflineReport, WorkshopState } from './types';
 
-const STORAGE_KEY = 'graphite_cedar_save_v1';
+export const SAVE_STORAGE_KEY = 'graphite_cedar_save_v1';
+
+export interface SaveEnvelope {
+  version: number;
+  checksum: string;
+  state: WorkshopState;
+}
+
+/**
+ * 导入存档后、页面重新载入之前，阻止定时自动保存与 pagehide 保存把旧的
+ * 内存状态写回 localStorage，覆盖刚刚导入的数据。锁是模块级的，reload 后
+ * 模块重建即自动解除；正常游玩流程不会触碰它。
+ */
+let saveReplacementInProgress = false;
+
+/** 返回解锁函数，供导入失败需要回滚时使用。 */
+export function beginSaveReplacement(): () => void {
+  saveReplacementInProgress = true;
+  return () => { saveReplacementInProgress = false; };
+}
 
 export function fnv1aHash(str: string): string {
   let hash = 2166136261;
@@ -22,7 +41,7 @@ export function fnv1aHash(str: string): string {
 }
 
 export function saveWorkshopState(state: WorkshopState): void {
-  if (typeof localStorage === 'undefined') return;
+  if (typeof localStorage === 'undefined' || saveReplacementInProgress) return;
   try {
     const payload: WorkshopState = {
       ...state,
@@ -31,7 +50,7 @@ export function saveWorkshopState(state: WorkshopState): void {
     };
     const serialized = JSON.stringify(payload);
     localStorage.setItem(
-      STORAGE_KEY,
+      SAVE_STORAGE_KEY,
       JSON.stringify({
         version: SCHEMA_VERSION,
         checksum: fnv1aHash(serialized),
@@ -43,7 +62,8 @@ export function saveWorkshopState(state: WorkshopState): void {
   }
 }
 
-function hydrateState(raw: Partial<WorkshopState>): WorkshopState {
+/** 按当前 schema 补齐缺字段，供存档导入与旧档读取共用。 */
+export function hydrateState(raw: Partial<WorkshopState>): WorkshopState {
   const base = createInitialWorkshopState();
   return {
     ...base,
@@ -75,7 +95,7 @@ export function loadWorkshopState(): {
   }
 
   try {
-    const rawJson = localStorage.getItem(STORAGE_KEY);
+    const rawJson = localStorage.getItem(SAVE_STORAGE_KEY);
     if (!rawJson) return { state: fallback, offlineReport: null };
 
     const parsed = JSON.parse(rawJson);
@@ -150,9 +170,44 @@ export function loadWorkshopState(): {
   }
 }
 
+/** 原样读取存档信封（不校验 checksum，供导出保真使用）。 */
+export function readSaveEnvelope(): SaveEnvelope | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const rawJson = localStorage.getItem(SAVE_STORAGE_KEY);
+    if (!rawJson) return null;
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object' || !parsed.state || typeof parsed.state !== 'object') {
+      return null;
+    }
+    return {
+      version: typeof parsed.version === 'number' ? parsed.version : SCHEMA_VERSION,
+      checksum: typeof parsed.checksum === 'string' ? parsed.checksum : '',
+      state: parsed.state as WorkshopState,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 原样写回存档信封，不改动 state 的任何字段（含 lastSavedAt）。 */
+export function writeSaveEnvelope(envelope: SaveEnvelope): void {
+  if (typeof localStorage === 'undefined') throw new Error('当前环境不支持本地存储');
+  localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(envelope));
+}
+
+/** 用内存中的最新 state 构造自洽信封（checksum 按同一算法重算）。 */
+export function makeSaveEnvelope(state: WorkshopState): SaveEnvelope {
+  return {
+    version: SCHEMA_VERSION,
+    checksum: fnv1aHash(JSON.stringify(state)),
+    state,
+  };
+}
+
 export function clearWorkshopSave(): WorkshopState {
   if (typeof localStorage !== 'undefined') {
-    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(SAVE_STORAGE_KEY);
   }
   return createInitialWorkshopState();
 }
