@@ -449,7 +449,7 @@ export const SettingsDialog: React.FC<Props> = ({ open, onClose, onApplyTheme, g
         <div className="text-[12px] leading-relaxed" style={{ color: scheme.onSurfaceVariant }}>
           导出为单个 <b style={{ color: scheme.onSurface }}>.json</b> 文件，包含游戏进度（银元 / 库存 /
           研发 / 成就，保留 FNV-1a 校验）、个性化设置、壁纸与自定义字体。导入会覆盖本机进度与设置，
-          确认后自动重新载入；进度里的时间戳原样保留，离线收益按存档内时间结算（封顶 8 小时）。
+          确认后自动重新载入；导出时把存档时间记为导出时刻，离线收益从备份那一刻起结算（封顶 8 小时）。
         </div>
         <div className="flex flex-wrap gap-2 mt-3">
           <Md3Button size="sm" variant="tonal" disabled={busy} onClick={() => void onExportSave()}>

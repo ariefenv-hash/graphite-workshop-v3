@@ -118,12 +118,20 @@ export async function buildSaveBundle(state: WorkshopState): Promise<GwSaveBundl
       };
     }
   }
+  // 进度取内存最新值；存档时间记为「导出这一刻」。
+  // 内存 state.lastSavedAt 是本次会话启动时刻（saveWorkshopState 只写盘不回写内存），
+  // 直接原样导出会让导入后按会话启动时间结算离线收益，语义不对。
+  const exportState: WorkshopState = {
+    ...state,
+    schemaVersion: SCHEMA_VERSION,
+    lastSavedAt: Date.now(),
+  };
   return {
     format: SAVE_BUNDLE_FORMAT,
     formatVersion: SAVE_BUNDLE_VERSION,
     exportedAt: new Date().toISOString(),
     app: { name: 'Graphite & Cedar', schemaVersion: SCHEMA_VERSION },
-    game: makeSaveEnvelope(state),
+    game: makeSaveEnvelope(exportState),
     settings: loadSettings(),
     assets: Object.keys(assets).length > 0 ? assets : null,
   };
@@ -311,7 +319,15 @@ export async function applyImportedSave(parsed: ParsedImport): Promise<void> {
 
   const unlock = beginSaveReplacement();
   try {
-    if (parsed.settings) saveSettings(parsed.settings);
+    if (parsed.settings) {
+      const next = { ...parsed.settings };
+      // 资源段会整体替换 IndexedDB；缺哪项就关掉对应开关，避免开关亮着却没有资源。
+      if (parsed.assets) {
+        if (!parsed.assets.wallpaper) next.wallpaperOn = false;
+        if (!parsed.assets.customFont) next.customFontOn = false;
+      }
+      saveSettings(next);
+    }
     if (parsed.assets) {
       await clearAssets().catch(() => {});
       for (const { key, blob } of prepared) await putAsset(key, blob);

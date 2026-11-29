@@ -170,26 +170,6 @@ export function loadWorkshopState(): {
   }
 }
 
-/** 原样读取存档信封（不校验 checksum，供导出保真使用）。 */
-export function readSaveEnvelope(): SaveEnvelope | null {
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const rawJson = localStorage.getItem(SAVE_STORAGE_KEY);
-    if (!rawJson) return null;
-    const parsed = JSON.parse(rawJson);
-    if (!parsed || typeof parsed !== 'object' || !parsed.state || typeof parsed.state !== 'object') {
-      return null;
-    }
-    return {
-      version: typeof parsed.version === 'number' ? parsed.version : SCHEMA_VERSION,
-      checksum: typeof parsed.checksum === 'string' ? parsed.checksum : '',
-      state: parsed.state as WorkshopState,
-    };
-  } catch {
-    return null;
-  }
-}
-
 /** 原样写回存档信封，不改动 state 的任何字段（含 lastSavedAt）。 */
 export function writeSaveEnvelope(envelope: SaveEnvelope): void {
   if (typeof localStorage === 'undefined') throw new Error('当前环境不支持本地存储');
